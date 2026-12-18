@@ -1,0 +1,36 @@
+name: Historical scoring replay
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  aggregate-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Verify and replay the committed archive offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 022
+          scratch=$(mktemp -d "$RUNNER_TEMP/historical-replay.XXXXXXXX")
+          root="$scratch/reader"
+          mkdir "$root"
+          git -c tar.umask=0022 archive HEAD | tar -xf - -C "$root"
+          # This tests commit consistency, not an independent release pin.
+          pin=$(git show HEAD:MANIFEST.json | sha256sum)
+          pin=${pin%% *}
+          cd "$root"
+          unshare -Urn -- bash -eu -o pipefail -c '
+            python3.12 -IBS -c "import socket; assert {n for _, n in socket.if_nameindex()} == {\"lo\"}"
+            python3.12 -IBS replay.py verify --manifest-sha256 "$1"
+            python3.12 -IBS replay.py replay --manifest-sha256 "$1" > "$2/first.json"
+            python3.12 -IBS replay.py replay --manifest-sha256 "$1" > "$2/second.json"
+            cmp "$2/first.json" "$2/second.json"
+            python3.12 -IBS replay.py verify --manifest-sha256 "$1"
+          ' replay "$pin" "$scratch"
